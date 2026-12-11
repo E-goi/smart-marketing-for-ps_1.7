@@ -430,7 +430,7 @@ class SyncController extends SmartMarketingBaseController
         $roleSync = (int)($res['role'] ?? 0);
 
         $subs = Tools::getValue("subs");
-        $store_id = Tools::getValue("store_id");
+        $store_id = (int)Tools::getValue("store_id");
 
         if (empty($store_id)) {
             try {
@@ -441,7 +441,7 @@ class SyncController extends SmartMarketingBaseController
         }
 
         $store_name = SmartMarketingPs::getShopsName($store_id);
-        $store_filter = 'AND ' . _DB_PREFIX_ . 'customer.id_shop="' . $store_id . '" ';
+        $store_filter = 'AND ' . _DB_PREFIX_ . 'customer.id_shop=' . $store_id . ' ';
 
         $add = '';
         $buff = 1000;
@@ -580,7 +580,7 @@ class SyncController extends SmartMarketingBaseController
         $list_id            = $res['list_id'];
 
         $subs = Tools::getValue("subs");
-        $store_id = Tools::getValue("store_id");
+        $store_id = (int)Tools::getValue("store_id");
 
         if(empty($store_id)) {
             try {

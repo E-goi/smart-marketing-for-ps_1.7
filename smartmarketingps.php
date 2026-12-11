@@ -1851,12 +1851,10 @@ class SmartMarketingPs extends Module
         $list_id            = $res['list_id'];
         $newsletter_sync    = $res['newsletter_sync'];
         $roleSync = $res['role'];
-        $store_id = Tools::getValue("store_id");
-        if (empty($store_id)) {
-            $store_id = (int)Context::getContext()->shop->id;
-        }
+        // Public background hook: never trust request input, use the current shop context only
+        $store_id = (int)Context::getContext()->shop->id;
         if (!empty($store_id)) {
-            $store_filter = ' AND ' . _DB_PREFIX_ . 'customer.id_shop="' . $store_id . '" ';
+            $store_filter = ' AND ' . _DB_PREFIX_ . 'customer.id_shop=' . $store_id . ' ';
         } else {
             $store_filter = '';
         }
@@ -1873,11 +1871,13 @@ class SmartMarketingPs extends Module
             array_push($ts, 'newsletter');
         }
 
-        $sqlc = 'SELECT ' . _DB_PREFIX_ . 'customer.id_customer, email, ' . _DB_PREFIX_ . 'customer.firstname, ' . _DB_PREFIX_ . 'customer.lastname, birthday, ' . _DB_PREFIX_ . 'customer.newsletter, ' . _DB_PREFIX_ . 'customer.optin, id_shop, id_lang, phone, phone_mobile, call_prefix FROM ' . _DB_PREFIX_ . 'customer LEFT JOIN ' . _DB_PREFIX_ . 'address ON ' . _DB_PREFIX_ . 'customer.id_customer = ' . _DB_PREFIX_ . 'address.id_customer LEFT JOIN ' . _DB_PREFIX_ . 'country ON ' . _DB_PREFIX_ . 'country.id_country = ' . _DB_PREFIX_ . 'address.id_country WHERE ' . _DB_PREFIX_ . 'customer.active="1" AND ' . _DB_PREFIX_ . 'address.date_upd >= "' . date('Y-m-d H:i:s', $timeSaved) . '" OR ' . _DB_PREFIX_ . 'address.date_add >= "' . date('Y-m-d H:i:s', $timeSaved) . '"' . $add . $store_filter . ' GROUP BY ' . _DB_PREFIX_ . 'customer.id_customer';
+        $sqlc = 'SELECT ' . _DB_PREFIX_ . 'customer.id_customer, email, ' . _DB_PREFIX_ . 'customer.firstname, ' . _DB_PREFIX_ . 'customer.lastname, birthday, ' . _DB_PREFIX_ . 'customer.newsletter, ' . _DB_PREFIX_ . 'customer.optin, id_shop, id_lang, phone, phone_mobile, call_prefix FROM ' . _DB_PREFIX_ . 'customer LEFT JOIN ' . _DB_PREFIX_ . 'address ON ' . _DB_PREFIX_ . 'customer.id_customer = ' . _DB_PREFIX_ . 'address.id_customer LEFT JOIN ' . _DB_PREFIX_ . 'country ON ' . _DB_PREFIX_ . 'country.id_country = ' . _DB_PREFIX_ . 'address.id_country WHERE ' . _DB_PREFIX_ . 'customer.active="1" AND (' . _DB_PREFIX_ . 'address.date_upd >= "' . date('Y-m-d H:i:s', $timeSaved) . '" OR ' . _DB_PREFIX_ . 'address.date_add >= "' . date('Y-m-d H:i:s', $timeSaved) . '")' . $add . $store_filter . ' GROUP BY ' . _DB_PREFIX_ . 'customer.id_customer';
         $getcs = Db::getInstance(_PS_USE_SQL_SLAVE_)->executeS($sqlc);
 
 
         if (empty($getcs)) {
+            // Reset the interval even when there is nothing to sync
+            Configuration::updateValue(self::ADDRESS_CRON_TIME_CONFIGURATION, time());
             return;
         }
 
@@ -2625,7 +2625,7 @@ class SmartMarketingPs extends Module
     {
         try {
 
-            $query = 'SELECT * FROM ' . _DB_PREFIX_ . 'shop where id_shop = ' . $id;
+            $query = 'SELECT * FROM ' . _DB_PREFIX_ . 'shop where id_shop = ' . (int)$id;
             if (!Cache::isStored($query)) {
                 $result = Db::getInstance(_PS_USE_SQL_SLAVE_)->executeS($sql);
                 if (empty($result[0]['name'])) {
