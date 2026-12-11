@@ -267,7 +267,7 @@ class SyncController extends SmartMarketingBaseController
                 'optin' => (int)$noptin,
                 'estado' => 1,
                 'total' => 0,
-                'track_state' => $track_state,
+                'track_state' => (int)$track_state,
             );
 
             if(isset($res['client_id']) && ($res['client_id'])) {
