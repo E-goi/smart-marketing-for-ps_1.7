@@ -34,6 +34,11 @@ For a workaround you can add this hook call to your **header.tpl**
 
 ### Changelog
 ```
+-- V.3.2.5
+   -- Fix admin sync and e-commerce AJAX actions running before authentication / CSRF token check
+   -- Restrict mapped customer fields to an allowlist
+   -- Fix duplicate SMS reminders on concurrent requests, validate SMS numbers (E.164) and rate limit SMS for guest orders
+
 -- V.3.2.4
    -- Fix unauthenticated config reset and API key validation from front office requests
 

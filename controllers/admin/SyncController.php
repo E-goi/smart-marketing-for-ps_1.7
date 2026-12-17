@@ -36,14 +36,53 @@ class SyncController extends SmartMarketingBaseController
         if (!$this->module->active) {
             Tools::redirectAdmin($this->context->link->getAdminLink('AdminHome'));
         }
-        $newsletter = isset($_POST['newsletter']) ? $_POST['newsletter'] : false; //Indicates that it is a request related to the newsletter
 
         $this->retrieveRoles();
-        $this->mapFieldsEgoi();
-        $this->syncronizeEgoi();
-        $this->sincronizeList();
-        $this->sincronizeNewsletter();
-        $this->countCostumersByShop($newsletter);
+    }
+
+    /**
+     * Handle the AJAX actions of this page.
+     *
+     * Runs after AdminController::init(), so the employee session is already loaded.
+     * Every action still requires a logged-in employee, a valid admin token and edit access.
+     *
+     * @return mixed
+     */
+    public function postProcess()
+    {
+        if ($this->isSyncAjaxRequest()) {
+            if (!$this->isAuthorizedAdminRequest('edit')) {
+                $this->denyAjaxRequest();
+            }
+
+            $newsletter = isset($_POST['newsletter']) ? $_POST['newsletter'] : false; //Indicates that it is a request related to the newsletter
+
+            $this->mapFieldsEgoi();
+            $this->syncronizeEgoi();
+            $this->sincronizeList();
+            $this->sincronizeNewsletter();
+            $this->countCostumersByShop($newsletter);
+        }
+
+        return parent::postProcess();
+    }
+
+    /**
+     * Whether the request targets one of the AJAX handlers of this controller
+     *
+     * @return bool
+     */
+    private function isSyncAjaxRequest()
+    {
+        if (empty($_POST)) {
+            return false;
+        }
+
+        return Tools::getIsset('token_egoi_api')
+            || Tools::getIsset('id_egoi')
+            || Tools::getIsset('token_list')
+            || Tools::getIsset('size')
+            || Tools::getValue('action') === 'synchronize';
     }
 
     /**
@@ -103,7 +142,7 @@ class SyncController extends SmartMarketingBaseController
         parent::initContent();
         if ($this->isValid()) {
 
-            if(!empty($_POST)) {
+            if(!empty($_POST) && $this->isAuthorizedAdminRequest('edit')) {
                 $this->saveSync();
             }
 
@@ -321,10 +360,17 @@ class SyncController extends SmartMarketingBaseController
         if (!empty($_POST)) {
             $id = (int)Tools::getValue("id_egoi", '');
             $token = (int)Tools::getValue("token_egoi_api", '');
-            $ps = pSQL(Tools::getValue("ps", ''));
-            $egoi = pSQL(Tools::getValue("egoi", ''));
+            $ps = (string)Tools::getValue("ps", '');
+            $egoi = (string)Tools::getValue("egoi", '');
 
             if(($token) && ($ps) && ($egoi)){
+
+                // Only allow safe customer attributes and known E-goi fields
+                if (!SmartMarketingPs::isAllowedPsMapField($ps) || !SmartMarketingPs::isAllowedEgoiMapField($egoi)) {
+                    exit;
+                }
+                $ps = pSQL($ps);
+                $egoi = pSQL($egoi);
 
                 $ps_name = pSQL(Tools::getValue("ps_name"));
                 $egoi_name = pSQL(Tools::getValue("egoi_name"));

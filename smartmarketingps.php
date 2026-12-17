@@ -61,6 +61,32 @@ class SmartMarketingPs extends Module
     const LIMIT_HOUR_MIN = 10;
     const LIMIT_HOUR_MAX = 22;
 
+    // Transactional SMS limits for guest orders (anti SMS pumping), per rolling hour
+    const SMS_GUEST_MAX_PER_MOBILE_HOUR = 3;
+    const SMS_GUEST_MAX_GLOBAL_HOUR = 50;
+    const SMS_SEND_LOG_RETENTION = 86400;
+
+    // Customer attributes that may be mapped to E-goi fields
+    const ALLOWED_PS_MAP_FIELDS = [
+        'firstname',
+        'lastname',
+        'birthday',
+        'newsletter',
+        'optin',
+        'roles',
+        'store_name',
+        'store_language',
+    ];
+
+    // E-goi base fields that may receive a mapped value (extra fields are extra_<id>)
+    const ALLOWED_EGOI_MAP_FIELDS = [
+        'first_name',
+        'last_name',
+        'cellphone',
+        'telephone',
+        'birth_date',
+    ];
+
     /**
      * @var mixed
      */
@@ -182,7 +208,7 @@ class SmartMarketingPs extends Module
         // Module metadata
         $this->name = 'smartmarketingps';
         $this->tab = 'advertising_marketing';
-        $this->version = '3.2.4';
+        $this->version = '3.2.5';
         $this->author = 'E-goi';
         $this->need_instance = 1;
         $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
@@ -1414,9 +1440,10 @@ class SmartMarketingPs extends Module
         if (time() - $timeSaved < 60) {
             return;
         }
+        // Save the run time before doing any work so concurrent requests skip this run
+        Configuration::updateValue(self::ACTION_CRON_TIME_CONFIGURATION, time());
         $this->triggerReminders();
         $this->triggerCellphoneSync();
-        Configuration::updateValue(self::ACTION_CRON_TIME_CONFIGURATION, time());
     }
 
     /**
@@ -2059,21 +2086,34 @@ class SmartMarketingPs extends Module
             $reminders = Db::getInstance()->executeS("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_reminder");
             foreach ($reminders as $reminder) {
                 if ($time >= $reminder['send_date']) {
-                    $this->sendReminder($reminder['mobile'], $reminder['message'], $reminder['order_id']);
+                    $this->sendReminder($reminder);
                 }
             }
         }
     }
 
     /**
-     * Sends a reminder and removes its entry from database
+     * Claims a reminder (removes it from database) and sends it.
      *
-     * @param $mobile
-     * @param $message
-     * @param $orderId
+     * The row is deleted before sending and only the request that actually deleted it
+     * sends the SMS, so concurrent requests can never send the same reminder twice.
+     *
+     * @param array $reminder
      */
-    private function sendReminder($mobile, $message, $orderId)
+    private function sendReminder($reminder)
     {
+        $db = Db::getInstance();
+        $claimed = $db->delete('egoi_sms_notif_order_reminder', 'id = ' . (int)$reminder['id']);
+        if (!$claimed || (int)$db->Affected_Rows() < 1) {
+            return;
+        }
+
+        $mobile = self::normalizeSmsMobile($reminder['mobile']);
+        if (!$mobile) {
+            return;
+        }
+        $message = $reminder['message'];
+
         if (Configuration::hasKey(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION)) {
             $senderId = Configuration::get(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION);
             $this->transactionalApi->sendSms($mobile, $senderId, $message, true);
@@ -2081,8 +2121,6 @@ class SmartMarketingPs extends Module
             $senderHash = Configuration::get(self::SMS_NOTIFICATIONS_SENDER_CONFIGURATION);
             $this->transactionalApi->sendSms($mobile, $senderHash, $message);
         }
-
-        $this->deleteReminder($orderId);
     }
 
     /**
@@ -2092,8 +2130,7 @@ class SmartMarketingPs extends Module
      */
     private function deleteReminder($orderId)
     {
-        $orderId = pSQL($orderId);
-        Db::getInstance()->delete('egoi_sms_notif_order_reminder', "order_id=$orderId");
+        Db::getInstance()->delete('egoi_sms_notif_order_reminder', 'order_id = ' . (int)$orderId);
     }
 
     /**
@@ -2108,15 +2145,22 @@ class SmartMarketingPs extends Module
             return false;
         }
 
-        $order = new Order($params['id_order']);
+        $order = new Order((int)$params['id_order']);
+        if (!Validate::isLoadedObject($order)) {
+            return false;
+        }
         $newOrderStatus = $params['newOrderStatus'];
-        $smsNotif = Db::getInstance()->getRow("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_status WHERE order_status_id=" . pSQL($newOrderStatus->id));
-        $send = $smsNotif['send_client'] == 1;
-        $this->sendClient($newOrderStatus, $order, $send);
+        $smsNotif = Db::getInstance()->getRow("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_status WHERE order_status_id=" . (int)$newOrderStatus->id);
+        $send = !empty($smsNotif) && $smsNotif['send_client'] == 1;
+
+        $customer = new Customer((int)$order->id_customer);
+        $isGuest = !Validate::isLoadedObject($customer) || (bool)$customer->is_guest;
+
+        $this->sendClient($newOrderStatus, $order, $send, $isGuest);
 
         $admin = Configuration::get(self::SMS_NOTIFICATIONS_ADMINISTRATOR_CONFIGURATION);
-        if (!empty($admin) && $smsNotif['send_admin'] == 1) {
-            return $this->sendAdmin($params['newOrderStatus'], $order, $admin);
+        if (!empty($admin) && !empty($smsNotif) && $smsNotif['send_admin'] == 1) {
+            return $this->sendAdmin($params['newOrderStatus'], $order, $admin, $isGuest);
         }
 
         return true;
@@ -2128,10 +2172,11 @@ class SmartMarketingPs extends Module
      * @param $newOrderStatus
      * @param $order
      * @param $send
+     * @param bool $isGuest
      *
      * @return bool
      */
-    private function sendClient($newOrderStatus, $order, $send)
+    private function sendClient($newOrderStatus, $order, $send, $isGuest = false)
     {
         if (Configuration::hasKey(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION)) {
             $senderId = Configuration::get(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION);
@@ -2161,14 +2206,23 @@ class SmartMarketingPs extends Module
             }
 
             $country = new Country($address->id_country);
-            $mobile = $country->call_prefix . '-' . $mobile;
+            $mobile = self::normalizeSmsMobile($country->call_prefix . '-' . $mobile);
+            if (!$mobile) {
+                continue;
+            }
             if (isset($sent[$mobile])) {
                 continue;
             }
 
             $sent[$mobile] = 1;
+            if ($isGuest && !self::isGuestSmsAllowed($mobile)) {
+                DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$order->id, 2);
+                continue;
+            }
+
             if ($send) {
                 isset($senderId) ? $this->transactionalApi->sendSms($mobile, $senderId, $message, true) : $this->transactionalApi->sendSms($mobile, $senderHash, $message);
+                self::logSmsSent($mobile, $isGuest);
             }
 
             $this->reminder($order, $newOrderStatus, $mobile);
@@ -2183,10 +2237,11 @@ class SmartMarketingPs extends Module
      * @param $newOrderStatus
      * @param $order
      * @param $admin
+     * @param bool $isGuest
      *
      * @return bool
      */
-    private function sendAdmin($newOrderStatus, $order, $admin)
+    private function sendAdmin($newOrderStatus, $order, $admin, $isGuest = false)
     {
         if (Configuration::hasKey(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION)) {
             $senderId = Configuration::get(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION);
@@ -2200,8 +2255,19 @@ class SmartMarketingPs extends Module
             return false;
         }
 
-        $mobile = Configuration::get(self::SMS_NOTIFICATIONS_ADMINISTRATOR_PREFIX_CONFIGURATION) . '-' . $admin;
+        $mobile = self::normalizeSmsMobile(Configuration::get(self::SMS_NOTIFICATIONS_ADMINISTRATOR_PREFIX_CONFIGURATION) . '-' . $admin);
+        if (!$mobile) {
+            return false;
+        }
+
+        // Guest orders count towards the global guest SMS limit, admin notifications included
+        if ($isGuest && !self::isGuestSmsAllowed($mobile, false)) {
+            DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$order->id, 2);
+            return false;
+        }
+
         isset($senderId) ? $this->transactionalApi->sendSms($mobile, $senderId, $message, true) : $this->transactionalApi->sendSms($mobile, $senderHash, $message);
+        self::logSmsSent($mobile, $isGuest);
 
         return true;
     }
@@ -2238,35 +2304,140 @@ class SmartMarketingPs extends Module
         $customer = new Customer($order->id_customer);
         $carrier = new Carrier($order->id_carrier);
 
-        return str_replace(
-            [
-                self::CUSTOM_INFO_ORDER_REFERENCE,
-                self::CUSTOM_INFO_ORDER_STATUS,
-                self::CUSTOM_INFO_TOTAL_COST,
-                self::CUSTOM_INFO_CURRENCY,
-                self::CUSTOM_INFO_ENTITY,
-                self::CUSTOM_INFO_MB_REFERENCE,
-                self::CUSTOM_INFO_SHOP_NAME,
-                self::CUSTOM_INFO_BILLING_NAME,
-                self::CUSTOM_INFO_CARRIER,
-                self::CUSTOM_INFO_TRACKING_URL,
-                self::CUSTOM_INFO_TRACKING_NUMBER
-            ],
-            [
-                $order->reference,
-                $orderStatus->name,
-                number_format($mb['total_cost'], 2, '.', ''),
-                $currency->sign,
-                $mb['entity'],
-                $mb['reference'],
-                Configuration::get('PS_SHOP_NAME'),
-                $customer->firstname . ' ' . $customer->lastname,
-                $carrier->name,
-                str_replace('@', $order->shipping_number, $carrier->url),
-                $order->shipping_number
-            ],
-            $message
+        // Customer-controlled values are cleaned so they cannot inject placeholders or control characters
+        $billingName = self::sanitizeSmsValue($customer->firstname . ' ' . $customer->lastname);
+
+        // Single-pass replacement: replaced values are never scanned again for placeholders
+        $message = strtr((string)$message, [
+            self::CUSTOM_INFO_ORDER_REFERENCE => (string)$order->reference,
+            self::CUSTOM_INFO_ORDER_STATUS => (string)$orderStatus->name,
+            self::CUSTOM_INFO_TOTAL_COST => number_format($mb['total_cost'], 2, '.', ''),
+            self::CUSTOM_INFO_CURRENCY => (string)$currency->sign,
+            self::CUSTOM_INFO_ENTITY => (string)$mb['entity'],
+            self::CUSTOM_INFO_MB_REFERENCE => (string)$mb['reference'],
+            self::CUSTOM_INFO_SHOP_NAME => (string)Configuration::get('PS_SHOP_NAME'),
+            self::CUSTOM_INFO_BILLING_NAME => $billingName,
+            self::CUSTOM_INFO_CARRIER => (string)$carrier->name,
+            self::CUSTOM_INFO_TRACKING_URL => str_replace('@', (string)$order->shipping_number, (string)$carrier->url),
+            self::CUSTOM_INFO_TRACKING_NUMBER => (string)$order->shipping_number,
+        ]);
+
+        // Remove any placeholder left unresolved
+        return trim(preg_replace('/%[a-z_]+%/', '', $message));
+    }
+
+    /**
+     * Removes placeholders, control characters and extra length from a customer-provided value
+     *
+     * @param string $value
+     * @return string
+     */
+    private static function sanitizeSmsValue($value)
+    {
+        $value = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)$value);
+        $value = preg_replace('/%[a-z_]+%/i', '', $value);
+        $value = trim(preg_replace('/\s+/u', ' ', $value));
+
+        return Tools::substr($value, 0, 64);
+    }
+
+    /**
+     * Validates and normalizes a "prefix-number" mobile against E.164 rules.
+     *
+     * @param string $mobile
+     * @return string|false "prefix-number" with digits only, or false when invalid
+     */
+    public static function normalizeSmsMobile($mobile)
+    {
+        $parts = explode('-', (string)$mobile, 2);
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        $prefix = ltrim(trim($parts[0]), '+');
+        $number = preg_replace('/[\s\.\-\(\)\/]/', '', $parts[1]);
+
+        if (!preg_match('/^[1-9][0-9]{0,3}$/', $prefix) || !preg_match('/^[0-9]{4,14}$/', $number)) {
+            return false;
+        }
+
+        // E.164: at most 15 digits (country code + subscriber number, trunk zeros excluded)
+        if (strlen($prefix . ltrim($number, '0')) > 15) {
+            return false;
+        }
+
+        return $prefix . '-' . $number;
+    }
+
+    /**
+     * Checks the transactional SMS limits for guest orders
+     *
+     * @param string $mobile
+     * @param bool $checkMobile also apply the per-mobile limit
+     * @return bool
+     */
+    private static function isGuestSmsAllowed($mobile, $checkMobile = true)
+    {
+        $db = Db::getInstance();
+        $since = time() - 3600;
+
+        $global = (int)$db->getValue(
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE is_guest = 1 AND date_add >= ' . (int)$since
         );
+        if ($global >= self::SMS_GUEST_MAX_GLOBAL_HOUR) {
+            return false;
+        }
+
+        if ($checkMobile) {
+            $perMobile = (int)$db->getValue(
+                'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE mobile = "' . pSQL($mobile) . '" AND date_add >= ' . (int)$since
+            );
+            if ($perMobile >= self::SMS_GUEST_MAX_PER_MOBILE_HOUR) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Records a sent transactional SMS for rate limiting and prunes old entries
+     *
+     * @param string $mobile
+     * @param bool $isGuest
+     */
+    private static function logSmsSent($mobile, $isGuest)
+    {
+        $db = Db::getInstance();
+        $db->insert('egoi_sms_notif_send_log', [
+            'mobile' => pSQL($mobile),
+            'is_guest' => $isGuest ? 1 : 0,
+            'date_add' => time(),
+        ]);
+        $db->delete('egoi_sms_notif_send_log', 'date_add < ' . (int)(time() - self::SMS_SEND_LOG_RETENTION));
+    }
+
+    /**
+     * Whether a PrestaShop customer attribute may be mapped to E-goi
+     *
+     * @param string $field
+     * @return bool
+     */
+    public static function isAllowedPsMapField($field)
+    {
+        return in_array((string)$field, self::ALLOWED_PS_MAP_FIELDS, true);
+    }
+
+    /**
+     * Whether an E-goi field may receive a mapped value
+     *
+     * @param string $field
+     * @return bool
+     */
+    public static function isAllowedEgoiMapField($field)
+    {
+        $field = (string)$field;
+        return in_array($field, self::ALLOWED_EGOI_MAP_FIELDS, true) || preg_match('/^extra_[0-9]+$/', $field) === 1;
     }
 
     /**
@@ -3185,6 +3356,10 @@ class SmartMarketingPs extends Module
         if (!empty($fields)) {
             $fieldsIndex = [];
             foreach ($fields as $field) {
+                // Ignore mappings of sensitive attributes (e.g. passwd, secure_key) or unknown E-goi fields
+                if (!self::isAllowedPsMapField($field['ps']) || !self::isAllowedEgoiMapField($field['egoi'])) {
+                    continue;
+                }
                 $fieldsIndex[$field['ps']] = $field;
             }
 

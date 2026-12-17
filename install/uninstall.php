@@ -16,6 +16,7 @@ $sql[_DB_PREFIX_.'egoi_sms_notif_order_status'] = true;
 $sql[_DB_PREFIX_.'egoi_sms_notif_messages'] = true;
 $sql[_DB_PREFIX_.'egoi_sms_notif_order_reminder'] = true;
 $sql[_DB_PREFIX_.'egoi_sms_notif_reminder_messages'] = true;
+$sql[_DB_PREFIX_.'egoi_sms_notif_send_log'] = true;
 $sql[_DB_PREFIX_.'egoi_active_catalogs'] = true;
 $sql[_DB_PREFIX_.'egoi_customer_uid'] = true;
 $sql[_DB_PREFIX_.'egoi_order_states'] = true;

@@ -104,6 +104,48 @@ abstract class SmartMarketingBaseController extends ModuleAdminController
     }
 
     /**
+     * Check that the current request comes from a logged-in back office employee,
+     * carries a valid admin token for this controller (CSRF) and that the employee
+     * has the given permission on it.
+     *
+     * Must only be called after AdminController::init() (e.g. from postProcess or initContent),
+     * never from the constructor.
+     *
+     * @param string $permission view|add|edit|delete
+     * @return bool
+     */
+    protected function isAuthorizedAdminRequest($permission = 'edit')
+    {
+        $employee = $this->context->employee;
+        if (!Validate::isLoadedObject($employee) || !$employee->isLoggedBack()) {
+            return false;
+        }
+
+        if (!$this->checkToken()) {
+            return false;
+        }
+
+        if (method_exists($this, 'access') && !$this->access($permission)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Reject the current AJAX request and stop execution
+     *
+     * @return void
+     */
+    protected function denyAjaxRequest()
+    {
+        header('HTTP/1.1 403 Forbidden');
+        header('Content-Type: application/json');
+        echo json_encode(array('error' => 'Forbidden'));
+        exit;
+    }
+
+    /**
      * Sanitizes input
      */
     protected function sanitize()
