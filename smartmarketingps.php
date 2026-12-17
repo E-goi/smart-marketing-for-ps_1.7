@@ -62,8 +62,8 @@ class SmartMarketingPs extends Module
     const LIMIT_HOUR_MAX = 22;
 
     // Transactional SMS limits for guest orders (anti SMS pumping), per rolling hour
-    const SMS_GUEST_MAX_PER_MOBILE_HOUR = 3;
-    const SMS_GUEST_MAX_GLOBAL_HOUR = 50;
+    const SMS_GUEST_MAX_PER_MOBILE_HOUR = 30;
+    const SMS_GUEST_MAX_GLOBAL_HOUR = 100;
     const SMS_SEND_LOG_RETENTION = 86400;
 
     // Customer attributes that may be mapped to E-goi fields
