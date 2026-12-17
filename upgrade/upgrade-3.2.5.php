@@ -19,11 +19,13 @@ function upgrade_module_3_2_5($module)
         return false;
     }
 
-    // Drop field mappings of customer attributes that are no longer allowed (e.g. passwd, secure_key)
+    // Drop field mappings that are no longer allowed (e.g. passwd, secure_key, unknown E-goi fields)
     $allowedPs = array_map('pSQL', SmartMarketingPs::ALLOWED_PS_MAP_FIELDS);
+    $allowedEgoi = array_map('pSQL', SmartMarketingPs::ALLOWED_EGOI_MAP_FIELDS);
     Db::getInstance()->delete(
         'egoi_map_fields',
-        'ps NOT IN ("' . implode('","', $allowedPs) . '")'
+        "ps NOT IN ('" . implode("','", $allowedPs) . "')"
+        . " OR (egoi NOT IN ('" . implode("','", $allowedEgoi) . "') AND egoi NOT REGEXP '^extra_[0-9]+$')"
     );
 
     DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::UPGRADE TO 3.2.5 SUCCESSFUL");

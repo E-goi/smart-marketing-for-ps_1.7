@@ -2114,6 +2114,12 @@ class SmartMarketingPs extends Module
         }
         $message = $reminder['message'];
 
+        // Reminders of guest orders count towards the same guest SMS limits
+        if (!self::reserveSmsSlot($mobile, self::isGuestOrder($reminder['order_id']))) {
+            DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$reminder['order_id'], 2);
+            return;
+        }
+
         if (Configuration::hasKey(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION)) {
             $senderId = Configuration::get(self::SMS_NOTIFICATIONS_SENDER_V3_CONFIGURATION);
             $this->transactionalApi->sendSms($mobile, $senderId, $message, true);
@@ -2153,8 +2159,7 @@ class SmartMarketingPs extends Module
         $smsNotif = Db::getInstance()->getRow("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_status WHERE order_status_id=" . (int)$newOrderStatus->id);
         $send = !empty($smsNotif) && $smsNotif['send_client'] == 1;
 
-        $customer = new Customer((int)$order->id_customer);
-        $isGuest = !Validate::isLoadedObject($customer) || (bool)$customer->is_guest;
+        $isGuest = self::isGuestOrder($order);
 
         $this->sendClient($newOrderStatus, $order, $send, $isGuest);
 
@@ -2215,14 +2220,17 @@ class SmartMarketingPs extends Module
             }
 
             $sent[$mobile] = 1;
-            if ($isGuest && !self::isGuestSmsAllowed($mobile)) {
+            if ($send) {
+                // The slot is reserved atomically before the HTTP call, so concurrent requests cannot exceed the limits
+                if (!self::reserveSmsSlot($mobile, $isGuest)) {
+                    DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$order->id, 2);
+                    continue;
+                }
+                isset($senderId) ? $this->transactionalApi->sendSms($mobile, $senderId, $message, true) : $this->transactionalApi->sendSms($mobile, $senderHash, $message);
+            } elseif ($isGuest && !self::isGuestSmsAllowed($mobile)) {
+                // Do not schedule reminders for guests already over the limit (they are checked again when sent)
                 DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$order->id, 2);
                 continue;
-            }
-
-            if ($send) {
-                isset($senderId) ? $this->transactionalApi->sendSms($mobile, $senderId, $message, true) : $this->transactionalApi->sendSms($mobile, $senderHash, $message);
-                self::logSmsSent($mobile, $isGuest);
             }
 
             $this->reminder($order, $newOrderStatus, $mobile);
@@ -2261,13 +2269,12 @@ class SmartMarketingPs extends Module
         }
 
         // Guest orders count towards the global guest SMS limit, admin notifications included
-        if ($isGuest && !self::isGuestSmsAllowed($mobile, false)) {
+        if (!self::reserveSmsSlot($mobile, $isGuest, false)) {
             DebugLogger::log("[EGOI-PS1.7]::" . __FUNCTION__ . "::SMS rate limit reached for guest order " . (int)$order->id, 2);
             return false;
         }
 
         isset($senderId) ? $this->transactionalApi->sendSms($mobile, $senderId, $message, true) : $this->transactionalApi->sendSms($mobile, $senderHash, $message);
-        self::logSmsSent($mobile, $isGuest);
 
         return true;
     }
@@ -2323,7 +2330,7 @@ class SmartMarketingPs extends Module
         ]);
 
         // Remove any placeholder left unresolved
-        return trim(preg_replace('/%[a-z_]+%/', '', $message));
+        return trim(preg_replace('/%[a-z_]+%/i', '', $message));
     }
 
     /**
@@ -2357,7 +2364,20 @@ class SmartMarketingPs extends Module
         $prefix = ltrim(trim($parts[0]), '+');
         $number = preg_replace('/[\s\.\-\(\)\/]/', '', $parts[1]);
 
-        if (!preg_match('/^[1-9][0-9]{0,3}$/', $prefix) || !preg_match('/^[0-9]{4,14}$/', $number)) {
+        if (!preg_match('/^[1-9][0-9]{0,3}$/D', $prefix)) {
+            return false;
+        }
+
+        // Number typed with the international prefix (+351... / 00351...): keep it only when it matches the country prefix
+        if (strpos($number, '+') === 0 || strpos($number, '00') === 0) {
+            $number = strpos($number, '+') === 0 ? substr($number, 1) : substr($number, 2);
+            if (strpos($number, $prefix) !== 0) {
+                return false;
+            }
+            $number = substr($number, strlen($prefix));
+        }
+
+        if (!preg_match('/^[0-9]{4,14}$/D', $number)) {
             return false;
         }
 
@@ -2390,7 +2410,7 @@ class SmartMarketingPs extends Module
 
         if ($checkMobile) {
             $perMobile = (int)$db->getValue(
-                'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE mobile = "' . pSQL($mobile) . '" AND date_add >= ' . (int)$since
+                'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE mobile = \'' . pSQL($mobile) . '\' AND date_add >= ' . (int)$since
             );
             if ($perMobile >= self::SMS_GUEST_MAX_PER_MOBILE_HOUR) {
                 return false;
@@ -2418,6 +2438,62 @@ class SmartMarketingPs extends Module
     }
 
     /**
+     * Atomically checks the SMS limits and records the SMS before it is sent.
+     *
+     * For guest orders the check and the insert run under a MySQL named lock, so concurrent
+     * requests cannot all read the same count and exceed the limits while the HTTP call runs.
+     *
+     * @param string $mobile
+     * @param bool $isGuest
+     * @param bool $checkMobile also apply the per-mobile limit
+     * @return bool true when the SMS may be sent
+     */
+    private static function reserveSmsSlot($mobile, $isGuest, $checkMobile = true)
+    {
+        if (!$isGuest) {
+            self::logSmsSent($mobile, false);
+            return true;
+        }
+
+        $db = Db::getInstance();
+        $lock = pSQL('egoi_sms_' . md5(_DB_NAME_ . _DB_PREFIX_));
+        if ((int)$db->getValue("SELECT GET_LOCK('" . $lock . "', 5)") !== 1) {
+            // Fail closed: without the lock the limit cannot be guaranteed
+            return false;
+        }
+
+        try {
+            $allowed = self::isGuestSmsAllowed($mobile, $checkMobile);
+            if ($allowed) {
+                self::logSmsSent($mobile, true);
+            }
+        } finally {
+            $db->getValue("SELECT RELEASE_LOCK('" . $lock . "')");
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Whether an order was placed by a guest (or its customer no longer exists)
+     *
+     * @param Order|int $order
+     * @return bool
+     */
+    private static function isGuestOrder($order)
+    {
+        if (!is_object($order)) {
+            $order = new Order((int)$order);
+        }
+        if (!Validate::isLoadedObject($order)) {
+            return true;
+        }
+
+        $customer = new Customer((int)$order->id_customer);
+        return !Validate::isLoadedObject($customer) || (bool)$customer->is_guest;
+    }
+
+    /**
      * Whether a PrestaShop customer attribute may be mapped to E-goi
      *
      * @param string $field
@@ -2437,7 +2513,7 @@ class SmartMarketingPs extends Module
     public static function isAllowedEgoiMapField($field)
     {
         $field = (string)$field;
-        return in_array($field, self::ALLOWED_EGOI_MAP_FIELDS, true) || preg_match('/^extra_[0-9]+$/', $field) === 1;
+        return in_array($field, self::ALLOWED_EGOI_MAP_FIELDS, true) || preg_match('/^extra_[0-9]+$/D', $field) === 1;
     }
 
     /**
