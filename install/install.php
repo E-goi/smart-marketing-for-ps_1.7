@@ -71,6 +71,16 @@ $sql[_DB_PREFIX_.'egoi_sms_notif_order_reminder'] = 'CREATE TABLE IF NOT EXISTS 
 			  PRIMARY KEY (`id`)
 			) ENGINE='._MYSQL_ENGINE_.' DEFAULT CHARSET=utf8;';
 
+$sql[_DB_PREFIX_.'egoi_sms_notif_send_log'] = 'CREATE TABLE IF NOT EXISTS `'._DB_PREFIX_.'egoi_sms_notif_send_log` (
+			  `id` int(11) NOT NULL AUTO_INCREMENT,
+			  `mobile` varchar(32) NOT NULL,
+			  `is_guest` tinyint(1) NOT NULL DEFAULT \'0\',
+			  `date_add` int(11) NOT NULL,
+			  PRIMARY KEY (`id`),
+			  KEY `idx_mobile_date` (`mobile`, `date_add`),
+			  KEY `idx_guest_date` (`is_guest`, `date_add`)
+			) ENGINE='._MYSQL_ENGINE_.' DEFAULT CHARSET=utf8;';
+
 $sql[_DB_PREFIX_.'egoi_sms_notif_reminder_messages'] = 'CREATE TABLE IF NOT EXISTS `'._DB_PREFIX_.'egoi_sms_notif_reminder_messages` (
 			  `order_status_id` int(11) NOT NULL,
 			  `lang_id` int(11) NOT NULL,

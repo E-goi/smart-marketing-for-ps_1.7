@@ -36,10 +36,28 @@ class EcommerceController extends SmartMarketingBaseController
         if (!$this->module->active) {
             Tools::redirectAdmin($this->context->link->getAdminLink('AdminHome'));
         }
+    }
 
-        $this->countOrdersByShop();
-        $this->syncOrders();
+    /**
+     * Handle the AJAX actions of this page.
+     *
+     * Runs after AdminController::init(), so the employee session is already loaded.
+     * Every action still requires a logged-in employee, a valid admin token and edit access.
+     *
+     * @return mixed
+     */
+    public function postProcess()
+    {
+        if (!empty($_POST) && (Tools::getIsset('size') || Tools::getIsset('token_list'))) {
+            if (!$this->isAuthorizedAdminRequest('edit')) {
+                $this->denyAjaxRequest();
+            }
 
+            $this->countOrdersByShop();
+            $this->syncOrders();
+        }
+
+        return parent::postProcess();
     }
 
     /**
@@ -98,7 +116,7 @@ class EcommerceController extends SmartMarketingBaseController
     {
         parent::initContent();
         if ($this->isValid()) {
-            if(!empty($_POST)) {
+            if(!empty($_POST) && $this->isAuthorizedAdminRequest('edit')) {
                 $this->saveOrdersSync();
                 $this->saveSystemAutomations();
             }
@@ -386,6 +404,10 @@ class EcommerceController extends SmartMarketingBaseController
      */
     public function ajaxProcessGetPausedStatus()
     {
+        if (!$this->isAuthorizedAdminRequest('view')) {
+            $this->denyAjaxRequest();
+        }
+
         $response = $this->apiv3->getSystemAutomations();
         
         $baseUrl = Context::getContext()->shop->getBaseURL(true);
