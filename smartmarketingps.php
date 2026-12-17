@@ -2083,7 +2083,7 @@ class SmartMarketingPs extends Module
         $hour = $time / 3600 % 24;
 
         if ($hour > self::LIMIT_HOUR_MIN && $hour < self::LIMIT_HOUR_MAX) {
-            $reminders = Db::getInstance()->executeS("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_reminder");
+            $reminders = Db::getInstance()->executeS("SELECT * FROM " . _DB_PREFIX_ . "egoi_sms_notif_order_reminder", true, false);
             foreach ($reminders as $reminder) {
                 if ($time >= $reminder['send_date']) {
                     $this->sendReminder($reminder);
@@ -2402,7 +2402,8 @@ class SmartMarketingPs extends Module
         $since = time() - 3600;
 
         $global = (int)$db->getValue(
-            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE is_guest = 1 AND date_add >= ' . (int)$since
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE is_guest = 1 AND date_add >= ' . (int)$since,
+            false
         );
         if ($global >= self::SMS_GUEST_MAX_GLOBAL_HOUR) {
             return false;
@@ -2410,7 +2411,8 @@ class SmartMarketingPs extends Module
 
         if ($checkMobile) {
             $perMobile = (int)$db->getValue(
-                'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE mobile = \'' . pSQL($mobile) . '\' AND date_add >= ' . (int)$since
+                'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'egoi_sms_notif_send_log` WHERE mobile = \'' . pSQL($mobile) . '\' AND date_add >= ' . (int)$since,
+                false
             );
             if ($perMobile >= self::SMS_GUEST_MAX_PER_MOBILE_HOUR) {
                 return false;
@@ -2450,6 +2452,8 @@ class SmartMarketingPs extends Module
      */
     private static function reserveSmsSlot($mobile, $isGuest, $checkMobile = true)
     {
+        // Every query here bypasses the PrestaShop SQL cache: a cached GET_LOCK or COUNT result would void the limits
+
         if (!$isGuest) {
             self::logSmsSent($mobile, false);
             return true;
@@ -2457,7 +2461,7 @@ class SmartMarketingPs extends Module
 
         $db = Db::getInstance();
         $lock = pSQL('egoi_sms_' . md5(_DB_NAME_ . _DB_PREFIX_));
-        if ((int)$db->getValue("SELECT GET_LOCK('" . $lock . "', 5)") !== 1) {
+        if ((int)$db->getValue("SELECT GET_LOCK('" . $lock . "', 5)", false) !== 1) {
             // Fail closed: without the lock the limit cannot be guaranteed
             return false;
         }
@@ -2468,7 +2472,7 @@ class SmartMarketingPs extends Module
                 self::logSmsSent($mobile, true);
             }
         } finally {
-            $db->getValue("SELECT RELEASE_LOCK('" . $lock . "')");
+            $db->getValue("SELECT RELEASE_LOCK('" . $lock . "')", false);
         }
 
         return $allowed;
